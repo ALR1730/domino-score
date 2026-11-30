@@ -12,12 +12,14 @@ Future<void> showAppDialog(
     context: context,
     barrierDismissible: barrierDismissible,
     builder: (ctx) => Dialog(
+      clipBehavior: Clip.antiAlias,
       backgroundColor: AppColors.slate900,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: const BorderSide(color: AppColors.slate800),
       ),
-      child: Padding(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: builder(ctx),
       ),
