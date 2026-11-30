@@ -8,7 +8,8 @@ import '../../domain/repositories/league_repository.dart';
 import '../../models/leaderboard_entry.dart';
 import '../../models/league.dart';
 
-export '../../domain/repositories/league_repository.dart' show RankingSnapshot;
+export '../../domain/repositories/league_repository.dart'
+    show RankingSnapshot, RemoteMatchResult, RemoteSyncResult;
 
 typedef ServerRankingResult = RankingSnapshot;
 
@@ -38,6 +39,19 @@ class ApiClient {
     _client = created;
     _clientZone = current;
     return created;
+  }
+
+  String _extractErrorMessage(String body, String fallback) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        final message = decoded['error'] ?? decoded['detail'];
+        if (message != null && message.toString().trim().isNotEmpty) {
+          return message.toString().trim();
+        }
+      }
+    } catch (_) {}
+    return fallback;
   }
 
   String _monthQueryString(int? year, int? month, {int? tzOffsetMinutes}) {
@@ -108,7 +122,7 @@ class ApiClient {
     return null;
   }
 
-  Future<League?> syncLeague(League league) async {
+  Future<RemoteSyncResult> syncLeagueDetailed(League league) async {
     try {
       final res = await _http
           .post(
@@ -119,14 +133,30 @@ class ApiClient {
           .timeout(requestTimeout);
       if (res.statusCode == 200 || res.statusCode == 201) {
         final data = jsonDecode(res.body);
-        if (data['league'] != null) {
-          return League.fromMap(data['league']);
+        if (data is Map<String, dynamic> && data['league'] != null) {
+          return RemoteSyncResult(
+            league: League.fromMap(data['league'] as Map<String, dynamic>),
+            statusCode: res.statusCode,
+          );
         }
       }
+      final errMsg = _extractErrorMessage(
+        res.body,
+        'Error HTTP ${res.statusCode} al sincronizar la liga.',
+      );
+      debugPrint('ApiClient.syncLeague (${res.statusCode}): $errMsg');
+      return RemoteSyncResult(statusCode: res.statusCode, error: errMsg);
     } catch (e) {
       debugPrint('ApiClient.syncLeague error: $e');
+      return const RemoteSyncResult(
+        error: 'No se pudo conectar al servidor para sincronizar.',
+      );
     }
-    return null;
+  }
+
+  Future<League?> syncLeague(League league) async {
+    final res = await syncLeagueDetailed(league);
+    return res.league;
   }
 
   Future<Map<String, dynamic>> joinLeague({
@@ -237,7 +267,7 @@ class ApiClient {
     return null;
   }
 
-  Future<bool> recordMatch({
+  Future<RemoteMatchResult> recordMatchDetailed({
     required String leagueId,
     required LeagueMatch match,
     String? leagueName,
@@ -255,11 +285,41 @@ class ApiClient {
             body: jsonEncode(payload),
           )
           .timeout(requestTimeout);
-      return res.statusCode == 201;
+      if (res.statusCode == 201) {
+        return const RemoteMatchResult(ok: true, statusCode: 201);
+      }
+      final errMsg = _extractErrorMessage(
+        res.body,
+        'Error HTTP ${res.statusCode} al guardar partida en el servidor.',
+      );
+      debugPrint('ApiClient.recordMatch (${res.statusCode}): $errMsg');
+      return RemoteMatchResult(
+        ok: false,
+        statusCode: res.statusCode,
+        error: errMsg,
+      );
     } catch (e) {
       debugPrint('ApiClient.recordMatch error: $e');
-      return false;
+      return const RemoteMatchResult(
+        ok: false,
+        error: 'No se pudo conectar al servidor para subir la partida.',
+      );
     }
+  }
+
+  Future<bool> recordMatch({
+    required String leagueId,
+    required LeagueMatch match,
+    String? leagueName,
+    String? pin,
+  }) async {
+    final res = await recordMatchDetailed(
+      leagueId: leagueId,
+      match: match,
+      leagueName: leagueName,
+      pin: pin,
+    );
+    return res.ok;
   }
 
   Future<Map<String, dynamic>?> _fetchRankingJson(String path) async {

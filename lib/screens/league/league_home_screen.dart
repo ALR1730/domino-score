@@ -45,10 +45,11 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
     });
     // Auto-sincronización y monitoreo periódico de conexión
     _autoSyncTimer = Timer.periodic(_autoSyncInterval, (_) {
+      final active = _service.activeLeague;
       if (mounted && _isAppResumed && !_isSyncing) {
         if (!_isServerOnline) {
           unawaited(_checkServerStatus());
-        } else {
+        } else if (active != null && !_service.needsPinUpdate(active.id)) {
           unawaited(_service.syncActiveLeagueWithServer());
         }
       }
@@ -68,7 +69,7 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
       final available = await _service.isServerAvailable();
       if (mounted) setState(() => _isServerOnline = available);
       if (available && _service.allLeagues.isNotEmpty) {
-        await _service.syncAllLeaguesWithServer();
+        await _service.syncAllLeaguesWithServer(skipAuthErrored: true);
       }
     } catch (_) {
       if (mounted) setState(() => _isServerOnline = false);
@@ -77,6 +78,7 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
 
   Future<void> _handleSync() async {
     if (_isSyncing) return;
+    final active = _service.activeLeague;
     setState(() => _isSyncing = true);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -90,15 +92,50 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
         _isSyncing = false;
         _isServerOnline = ok;
       });
+      final needsPin = active != null && _service.needsPinUpdate(active.id);
+      final errorDetail =
+          active != null ? _service.lastSyncErrorFor(active.id) : null;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(ok
-              ? '✅ Conectado y sincronizado con el servidor correctamente.'
-              : '⚠️ No se pudo conectar al servidor.'),
+          content: Text(
+            ok
+                ? '✅ Conectado y sincronizado con el servidor correctamente.'
+                : (errorDetail ?? '⚠️ No se pudo sincronizar con el servidor.'),
+          ),
           backgroundColor: ok ? AppColors.emerald600 : AppColors.amber600,
+          action: !ok && needsPin
+              ? SnackBarAction(
+                  label: 'Corregir PIN',
+                  textColor: AppColors.white,
+                  onPressed: () => _showUpdatePinDialog(active),
+                )
+              : null,
         ),
       );
     }
+  }
+
+  void _showUpdatePinDialog(League league) {
+    showUpdateLeaguePinDialog(
+      context,
+      leagueName: league.name,
+      currentPin: league.pin,
+      onSubmit: (newPin) async {
+        final ok = await _service.updateLeaguePinAndSync(league.id, newPin);
+        if (ok && mounted) {
+          setState(() => _isServerOnline = true);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                '✅ PIN actualizado y partidas subidas al servidor.',
+              ),
+              backgroundColor: AppColors.emerald600,
+            ),
+          );
+        }
+        return ok;
+      },
+    );
   }
 
   @override
@@ -107,6 +144,59 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
     _autoSyncTimer?.cancel();
     _tabController.dispose();
     super.dispose();
+  }
+
+  Widget _buildSyncAlertBanner(League league) {
+    final needsPin = _service.needsPinUpdate(league.id);
+    final message = needsPin
+        ? 'La clave PIN no coincide o falta. Corrige el PIN para subir tus partidas guardadas.'
+        : (_service.lastSyncErrorFor(league.id) ??
+            'Hay partidas guardadas localmente pendientes de subir al servidor.');
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: (needsPin ? AppColors.rose950 : AppColors.amber950)
+          .withValues(alpha: 0.7),
+      child: Row(
+        children: [
+          Icon(
+            needsPin ? Icons.vpn_key_outlined : Icons.cloud_upload_outlined,
+            size: 16,
+            color: needsPin ? AppColors.rose300 : AppColors.amber300,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: needsPin ? AppColors.rose300 : AppColors.amber300,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: needsPin
+                ? () => _showUpdatePinDialog(league)
+                : (_isSyncing ? null : _handleSync),
+            style: TextButton.styleFrom(
+              backgroundColor:
+                  needsPin ? AppColors.rose600 : AppColors.amber600,
+              foregroundColor: AppColors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              needsPin ? 'Corregir PIN' : 'Subir ahora',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _openLeagueManager() {
@@ -400,7 +490,12 @@ class _LeagueHomeScreenState extends State<LeagueHomeScreen>
                     LeagueInfoBanner(
                       league: active,
                       onDelete: () => _showDeleteActiveLeagueDialog(active),
+                      onEditPin: () => _showUpdatePinDialog(active),
                     ),
+                    if (_service.hasPendingSync(active.id) ||
+                        _service.lastSyncErrorFor(active.id) != null ||
+                        _service.needsPinUpdate(active.id))
+                      _buildSyncAlertBanner(active),
                     Expanded(
                       child: TabBarView(
                         controller: _tabController,

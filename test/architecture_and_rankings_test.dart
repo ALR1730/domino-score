@@ -27,6 +27,7 @@ class _InMemoryLeagueRepository implements ILeagueRepository {
   Future<void> saveLocalState({
     required Iterable<League> leagues,
     required String? activeLeagueId,
+    Set<String> pendingSyncLeagueIds = const {},
   }) async {
     localLeagues = leagues.toList();
     activeId = activeLeagueId;
@@ -49,6 +50,10 @@ class _InMemoryLeagueRepository implements ILeagueRepository {
 
   @override
   Future<League?> syncRemoteLeague(League league) async => league;
+
+  @override
+  Future<RemoteSyncResult> syncRemoteLeagueDetailed(League league) async =>
+      RemoteSyncResult(league: league, statusCode: 200);
 
   @override
   Future<League?> fetchRemoteLeague(String id) async => null;
@@ -91,6 +96,15 @@ class _InMemoryLeagueRepository implements ILeagueRepository {
     String? pin,
   }) async =>
       true;
+
+  @override
+  Future<RemoteMatchResult> recordRemoteMatchDetailed({
+    required String leagueId,
+    required LeagueMatch match,
+    String? leagueName,
+    String? pin,
+  }) async =>
+      const RemoteMatchResult(ok: true, statusCode: 201);
 
   @override
   Future<RankingSnapshot?> fetchGlobalRankings({

@@ -482,7 +482,9 @@ class LeagueService {
         teamEntries,
         playerEntries
       );
-      return res.match;
+      if (res) {
+        return res.match;
+      }
     }
 
     const candidate = structuredClone(existing);

@@ -25,6 +25,8 @@ class LeagueService extends ChangeNotifier {
   final ILeagueRepository _repository;
   final Map<String, League> _leagues = {};
   final Set<String> _pendingSyncLeagueIds = {};
+  final Map<String, String> _syncErrors = {};
+  final Set<String> _authErrorLeagueIds = {};
   late Future<void> _loadFuture;
   String? _activeLeagueId;
   bool _isLoaded = false;
@@ -41,6 +43,15 @@ class LeagueService extends ChangeNotifier {
   }
 
   League? getLeague(String id) => _leagues[id];
+
+  bool hasPendingSync(String leagueId) =>
+      _pendingSyncLeagueIds.contains(leagueId);
+
+  String? lastSyncErrorFor(String leagueId) => _syncErrors[leagueId];
+
+  bool needsPinUpdate(String leagueId) =>
+      _authErrorLeagueIds.contains(leagueId) ||
+      (_leagues[leagueId]?.pin.trim().isEmpty ?? false);
 
   Future<void> ensureLoaded() async {
     if (!_isLoaded) {
@@ -140,6 +151,7 @@ class LeagueService extends ChangeNotifier {
     }
 
     // Intentar registrar en el servidor REST con timeout resiliente
+    var createdOnServer = false;
     try {
       final serverLeague = await _repository.createRemoteLeague(
         id: league.id,
@@ -153,6 +165,7 @@ class LeagueService extends ChangeNotifier {
         // el que eligió el usuario en este dispositivo.
         league = serverLeague;
         league.pin = resolvedPin;
+        createdOnServer = true;
       }
     } catch (_) {}
 
@@ -168,6 +181,11 @@ class LeagueService extends ChangeNotifier {
 
     _leagues[league.id] = league;
     _activeLeagueId = league.id;
+    if (!createdOnServer) {
+      _pendingSyncLeagueIds.add(league.id);
+    } else {
+      _pendingSyncLeagueIds.remove(league.id);
+    }
     await _saveData();
     notifyListeners();
 
@@ -211,7 +229,13 @@ class LeagueService extends ChangeNotifier {
       );
       if (res.league != null) {
         final serverLeague = res.league!;
+        if (serverLeague.pin.trim().isEmpty) {
+          serverLeague.pin = enteredPin;
+        }
         _leagues[serverLeague.id] = serverLeague;
+        _pendingSyncLeagueIds.remove(serverLeague.id);
+        _syncErrors.remove(serverLeague.id);
+        _authErrorLeagueIds.remove(serverLeague.id);
         _activeLeagueId = serverLeague.id;
         await _saveData();
         notifyListeners();
@@ -233,6 +257,20 @@ class LeagueService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> updateLeaguePinAndSync(String leagueId, String newPin) async {
+    await ensureLoaded();
+    final league = _leagues[leagueId];
+    if (league == null) return false;
+
+    league.pin = newPin.trim();
+    _authErrorLeagueIds.remove(leagueId);
+    _syncErrors.remove(leagueId);
+    await _saveData();
+    notifyListeners();
+
+    return await _syncLeagueWithServer(league);
+  }
+
   /// Elimina una liga del dispositivo y opcionalmente del servidor si se provee el PIN
   Future<String?> deleteLeague(
     String id, {
@@ -250,6 +288,8 @@ class LeagueService extends ChangeNotifier {
 
     _leagues.remove(id);
     _pendingSyncLeagueIds.remove(id);
+    _syncErrors.remove(id);
+    _authErrorLeagueIds.remove(id);
     if (_activeLeagueId == id) {
       _activeLeagueId = _leagues.isNotEmpty ? _leagues.keys.first : null;
     }
@@ -270,6 +310,11 @@ class LeagueService extends ChangeNotifier {
 
     if (league.pin.trim().isNotEmpty) {
       unawaited(_syncAddParticipantToServer(league, clean));
+    } else {
+      _pendingSyncLeagueIds.add(league.id);
+      _authErrorLeagueIds.add(league.id);
+      await _saveData();
+      notifyListeners();
     }
   }
 
@@ -282,6 +327,8 @@ class LeagueService extends ChangeNotifier {
       );
       if (serverParticipants == null) {
         _pendingSyncLeagueIds.add(league.id);
+        await _saveData();
+        notifyListeners();
         return;
       }
       final prevLength = league.participants.length;
@@ -350,21 +397,31 @@ class LeagueService extends ChangeNotifier {
     final league = _leagues[leagueId];
     if (league == null) return false;
 
-    // 1. Guardar la partida localmente PRIMERO (operación síncrona en memoria)
-    league.recordMatch(match);
+    final hadPreviousPending = _pendingSyncLeagueIds.contains(league.id);
 
-    // 2. Persistir inmediatamente en almacenamiento local
+    // 1. Guardar la partida localmente PRIMERO y marcar pendiente en disco.
+    league.recordMatch(match);
+    _pendingSyncLeagueIds.add(league.id);
     await _saveData();
     notifyListeners();
 
-    // 3. Sincronizar con servidor en background (nunca bloquea ni sobreescribe datos locales)
-    unawaited(_syncMatchToServer(league, match));
+    // 2. Sincronizar con servidor en background sin sobrescribir datos locales.
+    unawaited(
+      _syncMatchToServer(
+        league,
+        match,
+        hadPreviousPending: hadPreviousPending,
+      ),
+    );
     return true;
   }
 
   void _drainPendingSync() {
     while (_pendingSyncLeagueIds.isNotEmpty) {
       final nextId = _pendingSyncLeagueIds.first;
+      if (_authErrorLeagueIds.contains(nextId)) {
+        return;
+      }
       _pendingSyncLeagueIds.remove(nextId);
       final nextLeague = _leagues[nextId];
       if (nextLeague != null) {
@@ -404,8 +461,12 @@ class LeagueService extends ChangeNotifier {
     return mergedAny;
   }
 
-  /// Envía la partida al servidor en background; encola si ya hay sync en curso.
-  Future<void> _syncMatchToServer(League league, LeagueMatch match) async {
+  /// Envía la partida al servidor en background; conserva error/pendiente si falla.
+  Future<void> _syncMatchToServer(
+    League league,
+    LeagueMatch match, {
+    bool hadPreviousPending = false,
+  }) async {
     if (_isSyncingServer) {
       _pendingSyncLeagueIds.add(league.id);
       return;
@@ -413,18 +474,37 @@ class LeagueService extends ChangeNotifier {
     _isSyncingServer = true;
     var sent = false;
     try {
-      sent = await _repository.recordRemoteMatch(
+      final res = await _repository.recordRemoteMatchDetailed(
         leagueId: league.id,
         match: match,
         leagueName: league.name,
         pin: league.pin,
       );
-      if (!sent) {
+      sent = res.ok;
+      if (res.ok) {
+        _syncErrors.remove(league.id);
+        _authErrorLeagueIds.remove(league.id);
+        if (!hadPreviousPending) {
+          _pendingSyncLeagueIds.remove(league.id);
+        } else {
+          _pendingSyncLeagueIds.add(league.id);
+        }
+      } else {
         _pendingSyncLeagueIds.add(league.id);
+        _syncErrors[league.id] =
+            res.error ?? 'No se pudo subir la partida al servidor.';
+        if (res.isAuthError) {
+          _authErrorLeagueIds.add(league.id);
+        }
       }
+      await _saveData();
+      notifyListeners();
     } catch (e) {
       _pendingSyncLeagueIds.add(league.id);
+      _syncErrors[league.id] = 'No se pudo conectar al servidor.';
       debugPrint('Error enviando partida al servidor: $e');
+      await _saveData();
+      notifyListeners();
     } finally {
       _isSyncingServer = false;
       if (sent) _drainPendingSync();
@@ -432,7 +512,7 @@ class LeagueService extends ChangeNotifier {
   }
 
   /// Sincroniza la liga con el servidor usando merge inteligente.
-  /// NUNCA sobreescribe datos locales con datos más antiguos del servidor.
+  /// Nunca reporta éxito con un GET de respaldo si el POST de escritura falló.
   Future<bool> _syncLeagueWithServer(League? league) async {
     if (league == null) return false;
     if (_isSyncingServer) {
@@ -443,22 +523,36 @@ class LeagueService extends ChangeNotifier {
     _isSyncingServer = true;
     var ok = false;
     try {
-      League? serverLeague = await _repository.syncRemoteLeague(league);
-      serverLeague ??= await _repository.fetchRemoteLeague(league.id);
-
-      if (serverLeague != null) {
-        final mergedAny = _mergeServerLeagueInto(league, serverLeague);
+      // Quitar antes del await para que cualquier escritura concurrente que
+      // llegue mientras este sync está en vuelo vuelva a encolar la liga.
+      _pendingSyncLeagueIds.remove(league.id);
+      final res = await _repository.syncRemoteLeagueDetailed(league);
+      if (res.ok && res.league != null) {
+        _mergeServerLeagueInto(league, res.league!);
         _leagues[league.id] = league;
-        if (mergedAny) {
-          await _saveData();
-          notifyListeners();
-        }
+        _syncErrors.remove(league.id);
+        _authErrorLeagueIds.remove(league.id);
+        await _saveData();
+        notifyListeners();
         ok = true;
         return true;
       }
+
+      _pendingSyncLeagueIds.add(league.id);
+      _syncErrors[league.id] =
+          res.error ?? 'No se pudo sincronizar la liga con el servidor.';
+      if (res.isAuthError) {
+        _authErrorLeagueIds.add(league.id);
+      }
+      await _saveData();
+      notifyListeners();
       return false;
     } catch (e) {
+      _pendingSyncLeagueIds.add(league.id);
+      _syncErrors[league.id] = 'Error de conexión al sincronizar.';
       debugPrint('Error en sync con servidor: $e');
+      await _saveData();
+      notifyListeners();
       return false;
     } finally {
       _isSyncingServer = false;
@@ -473,30 +567,37 @@ class LeagueService extends ChangeNotifier {
     return await _syncLeagueWithServer(league);
   }
 
-  Future<bool> syncAllLeaguesWithServer() async {
+  Future<bool> syncAllLeaguesWithServer({bool skipAuthErrored = false}) async {
     await ensureLoaded();
     if (_isSyncingServer) return false;
     _isSyncingServer = true;
     var allSucceeded = true;
     try {
       final snapshot = List<League>.of(_leagues.values);
-      var mergedAny = false;
       for (final league in snapshot) {
-        final serverLeague = await _repository.syncRemoteLeague(league);
-        if (serverLeague == null) {
+        if (skipAuthErrored && _authErrorLeagueIds.contains(league.id)) {
           allSucceeded = false;
           continue;
         }
-        if (_mergeServerLeagueInto(league, serverLeague)) {
-          mergedAny = true;
-        }
-        _leagues[league.id] = league;
         _pendingSyncLeagueIds.remove(league.id);
+        final res = await _repository.syncRemoteLeagueDetailed(league);
+        if (!res.ok || res.league == null) {
+          allSucceeded = false;
+          _pendingSyncLeagueIds.add(league.id);
+          _syncErrors[league.id] =
+              res.error ?? 'No se pudo sincronizar la liga.';
+          if (res.isAuthError) {
+            _authErrorLeagueIds.add(league.id);
+          }
+          continue;
+        }
+        _mergeServerLeagueInto(league, res.league!);
+        _leagues[league.id] = league;
+        _syncErrors.remove(league.id);
+        _authErrorLeagueIds.remove(league.id);
       }
-      if (mergedAny) {
-        await _saveData();
-        notifyListeners();
-      }
+      await _saveData();
+      notifyListeners();
       return allSucceeded;
     } catch (e) {
       debugPrint('Error en syncAllLeaguesWithServer: $e');
@@ -595,6 +696,11 @@ class LeagueService extends ChangeNotifier {
       if (_activeLeagueId != null && !_leagues.containsKey(_activeLeagueId)) {
         _activeLeagueId = _leagues.isNotEmpty ? _leagues.keys.first : null;
       }
+
+      _pendingSyncLeagueIds
+        ..clear()
+        ..addAll(state.pendingSyncLeagueIds.where(_leagues.containsKey));
+
       if (toRemove.isNotEmpty) {
         await _saveData();
       }
@@ -610,6 +716,7 @@ class LeagueService extends ChangeNotifier {
     await _repository.saveLocalState(
       leagues: _leagues.values,
       activeLeagueId: _activeLeagueId,
+      pendingSyncLeagueIds: _pendingSyncLeagueIds,
     );
   }
 }

@@ -658,6 +658,84 @@ void main() {
       expect(updated.pin, '5544');
       expect(updated.participants, ['José', 'Solo Local', 'Desde Servidor']);
     });
+
+    test(
+        'syncActiveLeagueWithServer NO da falso verde ante 401 aunque GET /leagues/:id responda 200, persiste pendiente y permite corregir PIN',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        _leaguesKey: _seedLeague(
+          id: 'LIG-AUTH1',
+          name: 'Liga Con Error Pin',
+          pin: '0000',
+          matches: [
+            {
+              'id': 'm-local-only',
+              'date': '2026-11-29T20:00:00.000Z',
+              'team1DisplayName': 'Ana & Luis',
+              'team2DisplayName': 'Pedro & Marcos',
+              'team1Members': ['Ana', 'Luis'],
+              'team2Members': ['Pedro', 'Marcos'],
+              'score1': 200,
+              'score2': 150,
+              'winnerTeam': 1,
+            },
+          ],
+        ),
+        _activeKey: 'LIG-AUTH1',
+      });
+      service = LeagueService.isolated();
+      await service.ensureLoaded();
+
+      final okWithBadPin = await runWithFakeServer((req) async {
+        if (req.url.path == '/api/leagues/sync') {
+          return _json({
+            'success': false,
+            'error': 'PIN incorrecto para sincronizar la liga.',
+          }, status: 401);
+        }
+        return _json({
+          'success': true,
+          'league': {'id': 'LIG-AUTH1', 'name': 'Viejo Servidor'},
+        });
+      }, () => service.syncActiveLeagueWithServer());
+
+      expect(okWithBadPin, isFalse);
+      expect(service.hasPendingSync('LIG-AUTH1'), isTrue);
+      expect(service.needsPinUpdate('LIG-AUTH1'), isTrue);
+      expect(service.lastSyncErrorFor('LIG-AUTH1'), contains('PIN incorrecto'));
+
+      // El estado pendiente sobrevive al recargar el servicio desde SharedPreferences
+      final reloaded = LeagueService.isolated();
+      await reloaded.ensureLoaded();
+      expect(reloaded.hasPendingSync('LIG-AUTH1'), isTrue);
+
+      String? sentPin;
+      final okAfterFix = await runWithFakeServer((req) async {
+        if (req.url.path == '/api/leagues/sync') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          sentPin = body['pin'] as String?;
+          return _json({
+            'success': true,
+            'league': {
+              'id': 'LIG-AUTH1',
+              'name': 'Liga Con Error Pin',
+              'createdAt': DateTime(2026, 1, 1).toIso8601String(),
+              'participants': <String>[],
+              'teams': <String, dynamic>{},
+              'players': <String, dynamic>{},
+              'matches': body['matches'],
+            },
+          });
+        }
+        return _json({'success': false}, status: 404);
+      }, () => reloaded.updateLeaguePinAndSync('LIG-AUTH1', '9876'));
+
+      expect(okAfterFix, isTrue);
+      expect(sentPin, '9876');
+      expect(reloaded.hasPendingSync('LIG-AUTH1'), isFalse);
+      expect(reloaded.needsPinUpdate('LIG-AUTH1'), isFalse);
+      expect(reloaded.lastSyncErrorFor('LIG-AUTH1'), isNull);
+    });
   });
 }
 

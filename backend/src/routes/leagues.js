@@ -104,6 +104,11 @@ router.post(
   asyncHandler(async (req, res) => {
     const parsed = validateSyncPayload(req.body);
     if (!parsed.ok) {
+      const candidateId =
+        req.body && typeof req.body.id === "string" ? req.body.id.trim() : "unknown";
+      console.warn(
+        `⚠️ Sync 400 [${candidateId}]: ${parsed.error}`
+      );
       return sendApiError(req, res, {
         status: parsed.status,
         detail: parsed.error,
@@ -113,6 +118,7 @@ router.post(
     const existing = await leagueService.getLeagueById(parsed.data.id);
     if (existing) {
       if (!(await leagueService.verifyLeaguePin(existing, parsed.data.pin))) {
+        console.warn(`⚠️ Sync 401 [${parsed.data.id}]: PIN incorrecto`);
         return sendApiError(req, res, {
           status: 401,
           detail:
@@ -120,6 +126,7 @@ router.post(
         });
       }
     } else if (!parsed.data.pin) {
+      console.warn(`⚠️ Sync 401 [${parsed.data.id}]: falta PIN para crear liga`);
       return sendApiError(req, res, {
         status: 401,
         detail: "Se requiere un PIN para crear la liga al sincronizar.",
@@ -369,6 +376,7 @@ router.post(
 
     const parsed = validateMatchPayload(req.body);
     if (!parsed.ok) {
+      console.warn(`⚠️ RecordMatch 400 [${idCheck.data}]: ${parsed.error}`);
       return sendApiError(req, res, {
         status: parsed.status,
         detail: parsed.error,
@@ -377,6 +385,7 @@ router.post(
 
     const pinCheck = validatePin(req.body && req.body.pin, { required: false });
     if (!pinCheck.ok) {
+      console.warn(`⚠️ RecordMatch 400 [${idCheck.data}]: ${pinCheck.error}`);
       return sendApiError(req, res, {
         status: pinCheck.status,
         detail: pinCheck.error,
@@ -387,12 +396,14 @@ router.post(
     const existing = await leagueService.getLeagueById(leagueId);
     if (existing) {
       if (!(await leagueService.verifyLeaguePin(existing, pinCheck.data))) {
+        console.warn(`⚠️ RecordMatch 401 [${leagueId}]: PIN incorrecto`);
         return sendApiError(req, res, {
           status: 401,
           detail: "PIN incorrecto para registrar partidas en esta liga.",
         });
       }
     } else if (!pinCheck.data) {
+      console.warn(`⚠️ RecordMatch 401 [${leagueId}]: falta PIN para crear liga`);
       return sendApiError(req, res, {
         status: 401,
         detail: "Se requiere un PIN para crear la liga al registrar la partida.",

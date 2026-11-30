@@ -137,7 +137,7 @@ function toScore(value, fallback = 0) {
 function toMemberList(value, fallbackDisplayName, allowLegacyFallback) {
   if (value !== undefined && value !== null) {
     if (!Array.isArray(value)) return null;
-    if (value.length === 0 || value.length > MAX_TEAM_MEMBERS) return null;
+    if (value.length > MAX_TEAM_MEMBERS) return null;
 
     const members = [];
     for (const item of value) {
@@ -147,7 +147,10 @@ function toMemberList(value, fallbackDisplayName, allowLegacyFallback) {
       if (trimmed.length > MAX_PARTICIPANT_LEN) return null;
       members.push(trimmed);
     }
-    return members.length > 0 && members.length <= MAX_TEAM_MEMBERS ? members : null;
+    if (members.length > 0 && members.length <= MAX_TEAM_MEMBERS) {
+      return members;
+    }
+    if (!allowLegacyFallback) return null;
   }
 
   if (allowLegacyFallback && typeof fallbackDisplayName === "string" && fallbackDisplayName.trim()) {

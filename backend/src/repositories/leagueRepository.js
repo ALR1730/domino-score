@@ -9,9 +9,14 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function hasUnsafeMongoKey(key) {
+  return /[.$]/.test(String(key || ""));
+}
+
 class LeagueRepository {
   constructor() {
     this.localLeagues = new Map();
+    this.mongoDocIds = new Map();
     this.init();
   }
 
@@ -54,7 +59,32 @@ class LeagueRepository {
     if (!doc) return null;
     const { _id, ...leagueData } = doc;
     leagueData.id = leagueData.id || _id;
-    return leagueData.id ? leagueData : null;
+    if (!leagueData.id) return null;
+    if (_id !== undefined) {
+      this.mongoDocIds.set(leagueData.id, _id);
+    }
+    return leagueData;
+  }
+
+  /**
+   * Resuelve el `_id` real del documento en MongoDB (puede ser string `LIG-XXXX`
+   * o un `ObjectId` de documentos sembrados antes de unificar `_id = id`).
+   */
+  async _resolveMongoId(col, leagueId) {
+    if (this.mongoDocIds.has(leagueId)) {
+      return this.mongoDocIds.get(leagueId);
+    }
+    if (this._isDirectMongo(col)) {
+      const found = await col.findOne(
+        { $or: [{ _id: leagueId }, { id: leagueId }] },
+        { projection: { _id: 1 } }
+      );
+      if (found && found._id !== undefined) {
+        this.mongoDocIds.set(leagueId, found._id);
+        return found._id;
+      }
+    }
+    return leagueId;
   }
 
   /** Instantánea local en disco (best-effort): solo cuando no hay MongoDB activo. */
@@ -71,12 +101,18 @@ class LeagueRepository {
   }
 
   async _upsertInMongo(col, league) {
-    const doc = { ...league, _id: league.id, updatedAt: new Date().toISOString() };
-    const update = { $set: doc };
+    const targetId = await this._resolveMongoId(col, league.id);
+    const doc = { ...league, updatedAt: new Date().toISOString() };
+    delete doc._id;
+    const update = {
+      $set: doc,
+      $setOnInsert: { _id: targetId },
+    };
     if (doc.pinHash && doc.pin === undefined) {
       update.$unset = { pin: "" };
     }
-    await col.updateOne({ _id: league.id }, update, { upsert: true });
+    await col.updateOne({ _id: targetId }, update, { upsert: true });
+    this.mongoDocIds.set(league.id, targetId);
   }
 
   isDirectMongoEnabled() {
@@ -245,6 +281,7 @@ class LeagueRepository {
           _id: league.id,
           updatedAt: new Date().toISOString(),
         });
+        this.mongoDocIds.set(league.id, league.id);
         this.localLeagues.set(league.id, league);
         return true;
       } catch (err) {
@@ -279,8 +316,9 @@ class LeagueRepository {
   async upgradePinAtomic(leagueId, pinHash, pinSalt) {
     const col = this._mongoCol();
     if (this._isDirectMongo(col)) {
+      const targetId = await this._resolveMongoId(col, leagueId);
       await col.updateOne(
-        { _id: leagueId },
+        { _id: targetId },
         {
           $set: {
             pinHash,
@@ -304,17 +342,18 @@ class LeagueRepository {
 
   async addParticipantAtomic(leagueId, cleanName, playerKey) {
     const col = this._mongoCol();
-    if (!this._isDirectMongo(col)) return null;
+    if (!this._isDirectMongo(col) || hasUnsafeMongoKey(playerKey)) return null;
 
+    const targetId = await this._resolveMongoId(col, leagueId);
     await col.updateOne(
-      { _id: leagueId },
+      { _id: targetId },
       {
         $addToSet: { participants: cleanName },
         $set: { updatedAt: new Date().toISOString() },
       }
     );
     await col.updateOne(
-      { _id: leagueId, [`players.${playerKey}`]: { $exists: false } },
+      { _id: targetId, [`players.${playerKey}`]: { $exists: false } },
       {
         $set: {
           [`players.${playerKey}`]: {
@@ -333,8 +372,9 @@ class LeagueRepository {
     const col = this._mongoCol();
     if (!this._isDirectMongo(col)) return null;
 
+    const targetId = await this._resolveMongoId(col, leagueId);
     await col.updateOne(
-      { _id: leagueId },
+      { _id: targetId },
       {
         $pullAll: { participants: namesToPull },
         $set: { updatedAt: new Date().toISOString() },
@@ -347,6 +387,14 @@ class LeagueRepository {
     const col = this._mongoCol();
     if (!this._isDirectMongo(col)) return null;
 
+    const hasUnsafeKey =
+      teamEntries.some((t) => hasUnsafeMongoKey(t.key)) ||
+      playerEntries.some((p) => hasUnsafeMongoKey(p.key));
+    if (hasUnsafeKey) {
+      return null;
+    }
+
+    const targetId = await this._resolveMongoId(col, leagueId);
     const setFields = { updatedAt: new Date().toISOString() };
     const incFields = {};
 
@@ -367,7 +415,7 @@ class LeagueRepository {
     }
 
     const res = await col.updateOne(
-      { _id: leagueId, "matches.id": { $ne: match.id } },
+      { _id: targetId, "matches.id": { $ne: match.id } },
       {
         $push: { matches: { $each: [match], $position: 0 } },
         $set: setFields,
@@ -381,7 +429,12 @@ class LeagueRepository {
       const existingMatch = (current.matches || []).find(
         (m) => String(m.id) === String(match.id)
       );
-      return { found: true, match: existingMatch || match };
+      if (existingMatch) {
+        return { found: true, match: existingMatch };
+      }
+      throw new Error(
+        `No se pudo persistir la partida ${match.id} en la liga ${leagueId}`
+      );
     }
 
     await this.findById(leagueId);
@@ -391,12 +444,15 @@ class LeagueRepository {
   async deleteById(id) {
     const col = this._mongoCol();
     if (mongo.connected && col) {
-      await col.deleteOne({ _id: id });
+      const targetId = await this._resolveMongoId(col, id);
+      await col.deleteOne({ _id: targetId });
       this.localLeagues.delete(id);
+      this.mongoDocIds.delete(id);
       return;
     }
 
     this.localLeagues.delete(id);
+    this.mongoDocIds.delete(id);
     this.saveLocal();
   }
 }

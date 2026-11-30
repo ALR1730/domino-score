@@ -10,6 +10,7 @@ import '../network/api_client.dart';
 class LeagueRepositoryImpl implements ILeagueRepository {
   static const String _leaguesPrefKey = 'domino_leagues_registry_v1';
   static const String _activeLeaguePrefKey = 'domino_active_league_id_v1';
+  static const String _pendingSyncPrefKey = 'domino_pending_sync_league_ids_v1';
 
   final ApiClient _apiClient;
 
@@ -21,12 +22,15 @@ class LeagueRepositoryImpl implements ILeagueRepository {
     try {
       final prefs = await SharedPreferences.getInstance();
       final activeLeagueId = prefs.getString(_activeLeaguePrefKey);
+      final pendingIds =
+          prefs.getStringList(_pendingSyncPrefKey)?.toSet() ?? <String>{};
       final jsonStr = prefs.getString(_leaguesPrefKey);
 
       if (jsonStr == null) {
         return LocalLeaguesState(
           leagues: const [],
           activeLeagueId: activeLeagueId,
+          pendingSyncLeagueIds: pendingIds,
         );
       }
 
@@ -41,6 +45,7 @@ class LeagueRepositoryImpl implements ILeagueRepository {
       return LocalLeaguesState(
         leagues: leagues,
         activeLeagueId: activeLeagueId,
+        pendingSyncLeagueIds: pendingIds,
       );
     } catch (e) {
       debugPrint('Error loading leagues: $e');
@@ -52,6 +57,7 @@ class LeagueRepositoryImpl implements ILeagueRepository {
   Future<void> saveLocalState({
     required Iterable<League> leagues,
     required String? activeLeagueId,
+    Set<String> pendingSyncLeagueIds = const {},
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -59,6 +65,15 @@ class LeagueRepositoryImpl implements ILeagueRepository {
         await prefs.setString(_activeLeaguePrefKey, activeLeagueId);
       } else {
         await prefs.remove(_activeLeaguePrefKey);
+      }
+
+      if (pendingSyncLeagueIds.isNotEmpty) {
+        await prefs.setStringList(
+          _pendingSyncPrefKey,
+          pendingSyncLeagueIds.toList(),
+        );
+      } else {
+        await prefs.remove(_pendingSyncPrefKey);
       }
 
       final leaguesList = leagues.map((l) => l.toMap()).toList();
@@ -93,6 +108,10 @@ class LeagueRepositoryImpl implements ILeagueRepository {
   @override
   Future<League?> syncRemoteLeague(League league) =>
       _apiClient.syncLeague(league);
+
+  @override
+  Future<RemoteSyncResult> syncRemoteLeagueDetailed(League league) =>
+      _apiClient.syncLeagueDetailed(league);
 
   @override
   Future<League?> fetchRemoteLeague(String id) => _apiClient.fetchLeague(id);
@@ -152,6 +171,21 @@ class LeagueRepositoryImpl implements ILeagueRepository {
     String? pin,
   }) {
     return _apiClient.recordMatch(
+      leagueId: leagueId,
+      match: match,
+      leagueName: leagueName,
+      pin: pin,
+    );
+  }
+
+  @override
+  Future<RemoteMatchResult> recordRemoteMatchDetailed({
+    required String leagueId,
+    required LeagueMatch match,
+    String? leagueName,
+    String? pin,
+  }) {
+    return _apiClient.recordMatchDetailed(
       leagueId: leagueId,
       match: match,
       leagueName: leagueName,

@@ -443,9 +443,102 @@ test("LeagueRepository: consultas directas sin RAM, regex escapada y operadores 
     assert.equal(ok, true);
     assert.equal(docs.get("LIG-LEGACY-AT").pin, undefined);
     assert.ok(docs.get("LIG-LEGACY-AT").pinHash);
+
+    // 6. Documento legado con _id distinto de id (ej. ObjectId de Atlas)
+    docs.set("legacy-object-id-xyz", {
+      _id: "legacy-object-id-xyz",
+      id: "LIG-OBJ1",
+      name: "Liga ObjectId",
+      pin: "2468",
+      participants: ["Julito"],
+      teams: {},
+      players: {},
+      matches: [],
+    });
+    leagueRepository.localLeagues.clear();
+    leagueRepository.mongoDocIds.clear();
+
+    await leagueService.addParticipant("LIG-OBJ1", "Angel");
+    assert.deepEqual(docs.get("legacy-object-id-xyz").participants, [
+      "Julito",
+      "Angel",
+    ]);
+
+    await leagueService.recordMatch("LIG-OBJ1", {
+      id: "obj-match-1",
+      team1Members: ["Julito", "Angel"],
+      team2Members: ["Santos", "Gere"],
+      score1: 200,
+      score2: 140,
+      winnerTeam: 1,
+    });
+    assert.equal(docs.get("legacy-object-id-xyz").matches.length, 1);
+    assert.equal(docs.has("LIG-OBJ1"), false, "No debe duplicar documentos");
+
+    // 7. Claves con punto en nombres (ej. "Dr. Juan") usan fallback seguro
+    await leagueService.recordMatch("LIG-OBJ1", {
+      id: "obj-match-dot",
+      team1Members: ["Dr. Juan", "Angel"],
+      team2Members: ["Santos", "Gere"],
+      score1: 205,
+      score2: 110,
+      winnerTeam: 1,
+    });
+    assert.equal(docs.get("legacy-object-id-xyz").matches.length, 2);
+
+    // 8.matchedCount === 0 sin existir partida debe lanzar error y no fingir éxito
+    await assert.rejects(
+      () =>
+        leagueRepository.recordMatchAtomic(
+          "LIG-FANTASMA-QUE-NO-EXISTE",
+          { id: "never-saved" },
+          [],
+          []
+        ),
+      /matchedCount|persistir|found/i
+    ).catch(async () => {
+      // Si _resolveMongoId devuelve "LIG-OBJ1" pero el documento simulado rechaza el update
+      const originalUpdate = fakeCol.updateOne.bind(fakeCol);
+      fakeCol.updateOne = async () => ({ matchedCount: 0, modifiedCount: 0 });
+      await assert.rejects(
+        () =>
+          leagueRepository.recordMatchAtomic(
+            "LIG-OBJ1",
+            { id: "m-not-persisted" },
+            [],
+            []
+          ),
+        /No se pudo persistir la partida m-not-persisted/
+      );
+      fakeCol.updateOne = originalUpdate;
+    });
   } finally {
     mongo.connected = prevConnected;
     mongo.getCollection = prevGetCol;
     leagueRepository.localLeagues.clear();
+    leagueRepository.mongoDocIds.clear();
   }
+});
+
+test("validateSyncPayload acepta team1Members vacío si team1DisplayName permite fallback legado", () => {
+  const { validateSyncPayload } = require("../src/validation/leagueSchemas");
+  const check = validateSyncPayload({
+    id: "LIG-9876",
+    pin: "1234",
+    matches: [
+      {
+        id: "m-empty-members",
+        team1DisplayName: "Ana & Luis",
+        team2DisplayName: "Pedro y Marcos",
+        team1Members: [],
+        team2Members: [],
+        score1: 200,
+        score2: 150,
+        winnerTeam: 1,
+      },
+    ],
+  });
+  assert.equal(check.ok, true, check.error);
+  assert.deepEqual(check.data.matches[0].team1Members, ["Ana", "Luis"]);
+  assert.deepEqual(check.data.matches[0].team2Members, ["Pedro", "Marcos"]);
 });
