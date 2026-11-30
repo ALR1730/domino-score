@@ -81,67 +81,69 @@ class _CreateLeagueDialogState extends State<_CreateLeagueDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.add_circle_outline, color: AppColors.emerald400),
-              SizedBox(width: 8),
-              Text(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Row(
+          children: [
+            Icon(Icons.add_circle_outline, color: AppColors.emerald400),
+            SizedBox(width: 8),
+            Flexible(
+              child: Text(
                 'Crear Nueva Liga',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                     color: AppColors.white),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _nameController,
-            enabled: !_isSubmitting,
-            style: const TextStyle(color: AppColors.white, fontSize: 13),
-            decoration: const InputDecoration(
-              labelText: 'Nombre de la Liga',
-              hintText: 'Ej. Liga de los Viernes',
             ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _nameController,
+          enabled: !_isSubmitting,
+          style: const TextStyle(color: AppColors.white, fontSize: 13),
+          decoration: const InputDecoration(
+            labelText: 'Nombre de la Liga',
+            hintText: 'Ej. Liga de los Viernes',
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _pinController,
-            enabled: !_isSubmitting,
-            keyboardType: TextInputType.number,
-            style: const TextStyle(color: AppColors.white, fontSize: 13),
-            decoration: const InputDecoration(
-              labelText: 'Clave de Acceso (PIN)',
-              hintText: 'Para entrar desde otros dispositivos',
-            ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _pinController,
+          enabled: !_isSubmitting,
+          keyboardType: TextInputType.number,
+          style: const TextStyle(color: AppColors.white, fontSize: 13),
+          decoration: const InputDecoration(
+            labelText: 'Clave de Acceso (PIN)',
+            hintText: 'Para entrar desde otros dispositivos',
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _participantsController,
-            enabled: !_isSubmitting,
-            maxLines: 2,
-            style: const TextStyle(color: AppColors.white, fontSize: 13),
-            decoration: const InputDecoration(
-              labelText: 'Participantes iniciales (separados por coma)',
-              hintText: 'Carlos, Juan, Pedro, Luis, Maria',
-            ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _participantsController,
+          enabled: !_isSubmitting,
+          maxLines: 2,
+          style: const TextStyle(color: AppColors.white, fontSize: 13),
+          decoration: const InputDecoration(
+            labelText: 'Participantes iniciales (separados por coma)',
+            hintText: 'Carlos, Juan, Pedro, Luis, Maria',
           ),
-          const SizedBox(height: 18),
-          DialogActionButtons(
-            onCancel: () => Navigator.of(context).pop(),
-            onConfirm: _submit,
-            confirmLabel: 'Crear Liga',
-            confirmColor: AppColors.emerald600,
-            confirmEnabled: !_isSubmitting,
-            loading: _isSubmitting,
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 18),
+        DialogActionButtons(
+          onCancel: () => Navigator.of(context).pop(),
+          onConfirm: _submit,
+          confirmLabel: 'Crear Liga',
+          confirmColor: AppColors.emerald600,
+          confirmEnabled: !_isSubmitting,
+          loading: _isSubmitting,
+        ),
+      ],
     );
   }
 }

@@ -25,12 +25,13 @@ class WinnerDialog extends StatelessWidget {
         winnerTeam == 1 ? AppColors.emerald400 : AppColors.indigo400;
 
     return Dialog(
+      clipBehavior: Clip.antiAlias,
       backgroundColor: AppColors.slate900,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
         side: const BorderSide(color: AppColors.amber600, width: 1.5),
       ),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       child: Container(
         constraints: const BoxConstraints(maxWidth: 340),
         padding: const EdgeInsets.all(24),
