@@ -171,6 +171,14 @@
 - Introducción de `/api/v1/leagues/*` y `/api/v1/rankings/*` con formato de error RFC 7807 `application/problem+json` (`backend/src/utils/problemDetails.js`), preservando `/api/*` como alias retrocompatible sin ruptura para clientes existentes.
 - Cobertura en `backend/test/v1-and-repository.test.js` y `backend/test/mongo-integration.test.js`, más servicio `mongo:7` y `workflow_dispatch` en `.github/workflows/backend-ci.yml`.
 
+## Hotfix — Sincronización Confiable de Partidas al Servidor (PR #9)
+- **Backend (`backend/src/repositories/leagueRepository.js`, `services/leagueService.js`, `validation/leagueSchemas.js`, `routes/leagues.js`):**
+  - Resolución consistente de `_id` real en MongoDB (`_resolveMongoId`, compatible con documentos antiguos con `_id: ObjectId` y nuevos con `_id: id`), eliminando falsos `201 Created` si `matchedCount === 0` no coincide con partida ya existente y evitando `$set: { _id }`.
+  - Fallback automático en `recordMatch` ante claves con `.` o `$`, fallback de `team1Members: []` hacia `allowLegacyFallback` sobre `team1DisplayName`, y trazabilidad `400`/`401` sin exponer PIN.
+- **Flutter (`domain/`, `infrastructure/`, `league_service.dart`, `league_home_screen.dart`, `global_ranking_screen.dart`):**
+  - Eliminado el falso verde en `_syncLeagueWithServer` cuando `POST /api/leagues/sync` fallaba (`401`/`400`/`429`) y hacía fallback silencioso a `GET /api/leagues/:id`.
+  - Persistencia en disco de ligas pendientes (`domino_pending_sync_league_ids_v1`), captura real de código/mensaje de error (`RemoteSyncResult`, `RemoteMatchResult`), freno al polling repetitivo tras `401` (`needsPinUpdate`), banner accionable con diálogo `showUpdateLeaguePinDialog` para corregir PIN sin perder partidas locales y visibilidad de partidas locales pendientes en `GlobalRankingScreen`.
+
 
 
 

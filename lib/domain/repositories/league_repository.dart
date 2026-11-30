@@ -16,10 +16,12 @@ class RankingSnapshot {
 class LocalLeaguesState {
   final List<League> leagues;
   final String? activeLeagueId;
+  final Set<String> pendingSyncLeagueIds;
 
   const LocalLeaguesState({
     required this.leagues,
     required this.activeLeagueId,
+    this.pendingSyncLeagueIds = const {},
   });
 }
 
@@ -45,12 +47,42 @@ class DeleteRemoteResult {
   });
 }
 
+class RemoteSyncResult {
+  final League? league;
+  final int? statusCode;
+  final String? error;
+
+  bool get ok => league != null;
+  bool get isAuthError => statusCode == 401;
+
+  const RemoteSyncResult({
+    this.league,
+    this.statusCode,
+    this.error,
+  });
+}
+
+class RemoteMatchResult {
+  final bool ok;
+  final int? statusCode;
+  final String? error;
+
+  bool get isAuthError => statusCode == 401;
+
+  const RemoteMatchResult({
+    required this.ok,
+    this.statusCode,
+    this.error,
+  });
+}
+
 abstract interface class ILeagueRepository {
   Future<LocalLeaguesState> loadLocalState();
 
   Future<void> saveLocalState({
     required Iterable<League> leagues,
     required String? activeLeagueId,
+    Set<String> pendingSyncLeagueIds = const {},
   });
 
   Future<bool> isServerAvailable();
@@ -65,6 +97,8 @@ abstract interface class ILeagueRepository {
   });
 
   Future<League?> syncRemoteLeague(League league);
+
+  Future<RemoteSyncResult> syncRemoteLeagueDetailed(League league);
 
   Future<League?> fetchRemoteLeague(String id);
 
@@ -91,6 +125,13 @@ abstract interface class ILeagueRepository {
   });
 
   Future<bool> recordRemoteMatch({
+    required String leagueId,
+    required LeagueMatch match,
+    String? leagueName,
+    String? pin,
+  });
+
+  Future<RemoteMatchResult> recordRemoteMatchDetailed({
     required String leagueId,
     required LeagueMatch match,
     String? leagueName,

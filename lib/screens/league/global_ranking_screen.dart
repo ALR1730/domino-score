@@ -116,7 +116,10 @@ class _GlobalRankingScreenState extends State<GlobalRankingScreen>
 
     if (!mounted) return;
 
-    if (result != null) {
+    final hasLocalPending = widget.leagueId != null &&
+        _leagueService.hasPendingSync(widget.leagueId!);
+
+    if (result != null && !hasLocalPending) {
       if (pickDefaultMonth) {
         final defaultMonth = _resolveDefaultMonth(result.availableMonths);
         _selectedMonth = defaultMonth;
@@ -296,7 +299,12 @@ class _GlobalRankingScreenState extends State<GlobalRankingScreen>
                   ),
                 ),
                 child: Text(
-                  _isFromServer ? 'Servidor' : 'Solo local',
+                  _isFromServer
+                      ? 'Servidor'
+                      : (_isLeagueSpecific &&
+                              _leagueService.hasPendingSync(widget.leagueId!)
+                          ? 'Pendiente subir'
+                          : 'Solo local'),
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.bold,
